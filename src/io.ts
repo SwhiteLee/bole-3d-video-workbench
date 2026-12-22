@@ -19,15 +19,83 @@ export function download(name: string, data: Blob) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
-export const saveFile = (p: Project) =>
-  download(p.name + '.bole', new Blob([JSON.stringify(p)], { type: 'application/json' }))
+function referencedAssetIds(p: Project) {
+  const used = new Set<string>()
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && value) used.add(value)
+  }
+  for (const r of p.resources) add(r.model)
+  for (const l of p.layers) add(l.image)
+  for (const o of p.objects) {
+    add(o.model)
+    for (const b of o.blocks) {
+      add(b.corner)
+      add(b.runClip)
+      add(b.stopClip)
+    }
+    for (const r of o.rules) {
+      add(r.image)
+      add(r.sound)
+    }
+  }
+  for (const r of p.rules) {
+    add(r.image)
+    add(r.sound)
+  }
+  return used
+}
+export const saveFile = (p: Project) => {
+  const used = referencedAssetIds(p)
+  const copy = structuredClone(p)
+  copy.assets = p.assets.filter((a) => a.builtIn || used.has(a.id))
+  download(p.name + '.bole', new Blob([JSON.stringify(copy)], { type: 'application/json' }))
+}
 function database() {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('bole-video-workbench-v1', 1)
-    req.onupgradeneeded = () => req.result.createObjectStore('projects')
+    const req = indexedDB.open('bole-video-workbench-v1', 2)
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains('projects')) req.result.createObjectStore('projects')
+      if (!req.result.objectStoreNames.contains('assets')) req.result.createObjectStore('assets')
+    }
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
+}
+export async function assetLibrary(next?: Asset) {
+  const db = await database()
+  return new Promise<Asset[] | undefined>((resolve, reject) => {
+    const t = db.transaction('assets', next ? 'readwrite' : 'readonly')
+    const s = t.objectStore('assets')
+    const r = next ? s.put(next, next.id) : s.getAll()
+    t.oncomplete = () => {
+      db.close()
+      resolve(next ? undefined : (r.result as Asset[]))
+    }
+    t.onabort = () => {
+      db.close()
+      reject(t.error)
+    }
+  })
+}
+export async function removeLibraryAsset(assetId: string) {
+  const db = await database()
+  return new Promise<void>((resolve, reject) => {
+    const t = db.transaction('assets', 'readwrite')
+    t.objectStore('assets').delete(assetId)
+    t.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+    t.onabort = () => {
+      db.close()
+      reject(t.error)
+    }
+  })
+}
+export function mergeLibraryAssets(project: Project, assets: Asset[]) {
+  const known = new Set(project.assets.map((a) => a.id))
+  project.assets.push(...assets.filter((a) => !known.has(a.id)))
+  return project
 }
 export async function draft(project?: Project) {
   const db = await database()
@@ -119,6 +187,13 @@ export async function readAsset(file: File, type: Asset['type']): Promise<Asset>
     type,
     data: uri,
     ...(type === 'model' ? glb(binary(uri)) : { bones: [], clips: [], bounds: [] }),
+    category: type === 'model' ? '交互对象' : type === 'audio' ? '音效' : '图片',
+    tags: type === 'model' ? ['prop'] : [],
+    defaultSize: 1,
+    defaultYaw: 0,
+    defaultPitch: 0,
+    defaultRoll: 0,
+    origin: '底部',
   }
 }
 export function parseProject(raw: string): Project {
@@ -133,7 +208,12 @@ export function parseProject(raw: string): Project {
   if (!p || p.version !== 1 || p.format !== 'bole-video') fail('请选择由新版工作台保存的 .bole 工程')
   if (!Array.isArray(p.objects) || p.objects.filter((o) => o.kind === 'hero').length !== 1)
     fail('工程需要一名主角')
-  const result = { ...blank(), ...p }
+  const defaults = blank()
+  const result = { ...defaults, ...p }
+  result.assets = [
+    ...defaults.assets,
+    ...(p.assets || []).filter((asset) => !defaults.assets.some((base) => base.id === asset.id)),
+  ]
   result.width = clamp(result.width, 4, 512)
   result.depth = clamp(result.depth, 4, 512)
   const ids = new Set<string>()
@@ -143,8 +223,13 @@ export function parseProject(raw: string): Project {
   }
   for (const a of result.assets) {
     check(a.id)
-    if (!Object.hasOwn(patterns, a.type) || !patterns[a.type].test(a.data)) fail('内嵌素材无效')
-    if (a.type === 'model') Object.assign(a, glb(binary(a.data)))
+    if (!a.builtIn && (!Object.hasOwn(patterns, a.type) || !patterns[a.type].test(a.data)))
+      fail('内嵌素材无效')
+    if (!a.builtIn && a.type === 'model') Object.assign(a, glb(binary(a.data)))
+    a.category ||= a.type === 'model' ? '交互对象' : a.type === 'audio' ? '音效' : '图片'
+    a.tags ||= a.type === 'model' ? ['prop'] : []
+    a.defaultSize ||= 1
+    a.origin ||= '底部'
   }
   result.resources = result.resources.map((r) => {
     check(r.id)

@@ -58,19 +58,29 @@ import {
   kinds,
   camera,
 } from './model'
-import { draft, readAsset, parseProject, saveFile } from './io'
+import {
+  assetLibrary,
+  draft,
+  mergeLibraryAssets,
+  readAsset,
+  parseProject,
+  removeLibraryAsset,
+  saveFile,
+} from './io'
 import {
   Context,
   Icon,
   Inspector,
   MapPanel,
   ResourcePanel,
+  AssetLibraryPanel,
   useEditor,
   type Binding,
   type Tool,
 } from './panels'
 import { Graph } from './graph'
 import { Player, useCanvas } from './player'
+import { floor } from './motion'
 import './style.css'
 import demo from '../examples/松木湾工坊.bole?raw'
 const template = () => parseProject(demo)
@@ -120,6 +130,7 @@ function App({ initial }: { initial: Project }) {
     [status, statusSet] = useState('本机草稿'),
     [message, msg] = useState(''),
     [menu, menuSet] = useState<Menu>(),
+    [chooser, chooserSet] = useState<Kind>(),
     [files, filesSet] = useState(false),
     [search, searchSet] = useState(''),
     [fold, foldSet] = useState<string[]>(initial.groups.map((g) => g.id))
@@ -135,10 +146,21 @@ function App({ initial }: { initial: Project }) {
     space: 1.4,
     group: '',
     layer: '',
+    feather: 0,
+    opacity: 1,
+    randomSize: 0,
+    randomYaw: 0,
+    randomPitch: 0,
+    randomRoll: 0,
+    randomOffset: 0,
+    avoidOverlap: true,
+    autoGround: true,
   }).current
+  const [assetId, setAssetId] = useState(initial.assets[0]?.id || '')
   const previewCam = useRef({ ...camera(), zoom: 2.8, tilt: 25, y: 0.3 })
   const o = p.objects.find((x) => x.id === selected[0]) || p.objects[0],
     r = p.resources.find((x) => x.id === res) || p.resources[0],
+    assetLibraryPage = page === '素材库',
     library = page === '资源库',
     graph = page === '蓝图'
   function notify(text: string) {
@@ -203,6 +225,10 @@ function App({ initial }: { initial: Project }) {
     setPose({ id: '', clip: '', progress: 0, playing: false })
   }
   function replace(q: Project) {
+    q.assets = [
+      ...q.assets,
+      ...p.assets.filter((asset) => !q.assets.some((current) => current.id === asset.id)),
+    ]
     h.back.length = h.future.length = 0
     h.last = ''
     setProject(q)
@@ -232,6 +258,7 @@ function App({ initial }: { initial: Project }) {
       async (f) => {
         try {
           const asset = await readAsset(f, type)
+          await assetLibrary(asset)
           edit(() => {
             p.assets.push(asset)
             apply(asset.id)
@@ -270,6 +297,7 @@ function App({ initial }: { initial: Project }) {
     return a
   }
   function add(k: Kind, model = '') {
+    const material = p.assets.find((asset) => asset.id === model)
     const a = position(
       entity(
         k,
@@ -280,6 +308,12 @@ function App({ initial }: { initial: Project }) {
       ),
     )
     if (k === 'shop') a.blocks[0].resource = p.resources.find((r) => r.role === '货币')?.id || 'coin'
+    if (material) {
+      a.size = material.defaultSize || 1
+      a.yaw = material.defaultYaw || 0
+      a.pitch = material.defaultPitch || 0
+      a.roll = material.defaultRoll || 0
+    }
     if (model) a.name = p.assets.find((x) => x.id === model)?.name.replace(/\.glb$/i, '') || a.name
     edit(() => p.objects.push(a))
     choose([a.id])
@@ -288,6 +322,27 @@ function App({ initial }: { initial: Project }) {
   function group() {
     const name = prompt('新建分组', '分组 ' + (p.groups.length + 1))
     if (name) edit(() => p.groups.push({ id: id(), name }))
+  }
+  function removeAsset(assetId: string) {
+    const used = p.objects.some(
+      (a) =>
+        a.model === assetId ||
+        a.blocks.some((b) => [b.corner, b.runClip, b.stopClip].includes(assetId)) ||
+        a.rules.some((r) => [r.image, r.sound].includes(assetId)),
+    ) ||
+      p.resources.some((r) => r.model === assetId) ||
+      p.layers.some((l) => l.image === assetId) ||
+      p.rules.some((r) => [r.image, r.sound].includes(assetId))
+    if (used) {
+      notify('素材仍被对象或事件引用')
+      return
+    }
+    const next = p.assets.filter((a) => a.id !== assetId)
+    edit(() => {
+      p.assets = next
+    })
+    void removeLibraryAsset(assetId)
+    setAssetId(next[0]?.id || '')
   }
   function members(m?: Menu) {
     return m?.group
@@ -364,13 +419,16 @@ function App({ initial }: { initial: Project }) {
     choose(copies.map((a) => a.id))
   }
   function focus() {
-    if (library) {
-      if (r)
+    if (library || assetLibraryPage) {
+      const size = assetLibraryPage
+        ? p.assets.find((asset) => asset.id === assetId)?.defaultSize || 1
+        : r?.size || 1
+      if (size)
         Object.assign(previewCam.current, {
           ...camera(),
-          zoom: Math.max(1, r.size * 3.8),
+          zoom: Math.max(1, size * 3.8),
           tilt: 25,
-          y: r.size / 2,
+          y: size / 2,
         })
       return
     }
@@ -400,7 +458,7 @@ function App({ initial }: { initial: Project }) {
           else undo(key === 'y' || e.shiftKey)
         }
       }
-      if (key === 'delete' && !graph) remove()
+      if (key === 'delete' && !graph && !assetLibraryPage) remove()
       if (key === 'escape') {
         setTool('选择')
         menuSet(undefined)
@@ -411,7 +469,22 @@ function App({ initial }: { initial: Project }) {
     window.addEventListener('keydown', listener)
     return () => window.removeEventListener('keydown', listener)
   })
-  const ctx = { p, o, edit, upload, tool, setTool, brush, refresh, pose, setPose }
+  const ctx = {
+    p,
+    o,
+    edit,
+    upload,
+    assetId,
+    setAssetId,
+    addObject: add,
+    removeAsset,
+    tool,
+    setTool,
+    brush,
+    refresh,
+    pose,
+    setPose,
+  }
   function drop(group: string, e: React.DragEvent) {
     e.preventDefault()
     const ids = e.dataTransfer.getData('text/plain').split(',')
@@ -528,8 +601,8 @@ function App({ initial }: { initial: Project }) {
             </div>
           )}
           <nav>
-            {[Layers, Database, Workflow].map((I, i) => {
-              const title = ['场景', '资源库', '蓝图'][i]
+            {[Layers, Boxes, Database, Workflow].map((I, i) => {
+              const title = ['场景', '素材库', '资源库', '蓝图'][i]
               return (
                 <button
                   key={title}
@@ -567,28 +640,52 @@ function App({ initial }: { initial: Project }) {
           <>
             <aside className="left">
               <h3>
-                {library ? <Database /> : <Layers />}
-                {library ? '资源列表' : '场景层级'}
-                <small>{(library ? p.resources : p.objects).length}</small>
+                {assetLibraryPage ? <Boxes /> : library ? <Database /> : <Layers />}
+                {assetLibraryPage ? '素材库' : library ? '资源列表' : '场景层级'}
+                <small>{(assetLibraryPage ? p.assets : library ? p.resources : p.objects).length}</small>
                 <span className="end" />
-                {library
-                  ? button('新建资源', Plus, () => {
-                      const a = resource('新资源', 'box', '自定义')
-                      edit(() => p.resources.push(a))
-                      resSet(a.id)
-                    })
-                  : button('新建分组', FolderPlus, group)}
+                {assetLibraryPage
+                  ? button('导入模型素材', Upload, () => upload('model', (id) => setAssetId(id)))
+                  : library
+                    ? button('新建资源', Plus, () => {
+                        const a = resource('新资源', 'box', '自定义')
+                        edit(() => p.resources.push(a))
+                        resSet(a.id)
+                      })
+                    : button('新建分组', FolderPlus, group)}
               </h3>
               <div className="search">
                 <Search />
                 <input
-                  placeholder={library ? '搜索资源' : '搜索对象'}
+                  placeholder={assetLibraryPage ? '搜索素材' : library ? '搜索资源' : '搜索对象'}
                   value={search}
                   onChange={(e) => searchSet(e.target.value)}
                 />
               </div>
               <div className="tree scroll" onDragOver={(e) => e.preventDefault()} onDrop={(e) => drop('', e)}>
-                {library ? (
+                {assetLibraryPage ? (
+                  Array.from(new Set(p.assets.map((a) => a.category || '未分类'))).map((category) => (
+                    <div key={category}>
+                      <div className="group">
+                        <ChevronDown />
+                        {category}
+                      </div>
+                      {p.assets
+                        .filter((a) => (a.category || '未分类') === category && match(a))
+                        .map((a) => (
+                          <div
+                            key={a.id}
+                            className={'entry ' + (assetId === a.id ? 'selected' : '')}
+                            onClick={() => setAssetId(a.id)}
+                          >
+                            <Box />
+                            <span>{a.name}</span>
+                            {a.builtIn && <small>内置</small>}
+                          </div>
+                        ))}
+                    </div>
+                  ))
+                ) : library ? (
                   Array.from(new Set(p.resources.map((a) => a.role))).map((role) => (
                     <div key={role}>
                       <div className="group">
@@ -641,7 +738,7 @@ function App({ initial }: { initial: Project }) {
                 )}
               </div>
               <div className="pad">
-                {!library && (
+                {!library && !assetLibraryPage && (
                   <button
                     className={map ? 'on' : ''}
                     onClick={() => {
@@ -656,17 +753,9 @@ function App({ initial }: { initial: Project }) {
                 <button
                   className="outlined"
                   onClick={() =>
-                    upload('model', (model) => {
-                      if (library) {
-                        const a = resource(p.assets.at(-1)!.name, model, '自定义')
-                        p.resources.push(a)
-                        resSet(a.id)
-                      } else {
-                        const a = position(entity('prop', p.cam.x, p.cam.z, p.assets.at(-1)!.name, model))
-                        p.objects.push(a)
-                        choose([a.id])
-                        setTab('外观')
-                      }
+                    upload('model', (id) => {
+                      setAssetId(id)
+                      changePage('素材库')
                     })
                   }
                 >
@@ -681,7 +770,7 @@ function App({ initial }: { initial: Project }) {
                 {button('撤销 Ctrl+Z', Undo2, () => undo(), false, !h.back.length)}
                 {button('重做 Ctrl+Y', Redo2, () => undo(true), false, !h.future.length)}
                 <i />
-                {!library && (
+                {!library && !assetLibraryPage && (
                   <>
                     {button('选择工具', MousePointer2, () => setTool('选择'), tool === '选择')}
                     {button('显示网格', Grid3X3, () => flagSet({ ...flags, grid: !flags.grid }), flags.grid)}
@@ -701,16 +790,16 @@ function App({ initial }: { initial: Project }) {
                     <i />
                   </>
                 )}
-                {button('复制 Ctrl+D', Copy, () => duplicate())}
-                {button('删除 Delete', Trash2, () => remove())}
+                {!assetLibraryPage && button('复制 Ctrl+D', Copy, () => duplicate())}
+                {!assetLibraryPage && button('删除 Delete', Trash2, () => remove())}
                 <span className="end" />
                 {button('聚焦 F', Focus, focus)}
                 {button('恢复默认视角', RotateCcw, () =>
-                  library
+                  library || assetLibraryPage
                     ? focus()
                     : edit(() => (p.cam = { ...camera(), yaw: 22, tilt: 39, zoom: p.width > 40 ? 30 : 19 })),
                 )}
-                {!library && (
+                {!library && !assetLibraryPage && (
                   <>
                     {button(
                       '锁定视角',
@@ -728,8 +817,9 @@ function App({ initial }: { initial: Project }) {
                 )}
               </div>
               <Viewport
-                library={library}
-                resId={r?.id}
+                library={library || assetLibraryPage}
+                resId={library ? r?.id : assetId}
+                assetPreview={assetLibraryPage}
                 previewCam={previewCam}
                 flags={flags}
                 selected={selected}
@@ -738,14 +828,18 @@ function App({ initial }: { initial: Project }) {
                 notify={notify}
                 context={context}
               />
-              {!library && (
+              {!library && !assetLibraryPage && (
                 <div className="dock">
                   {groups.map((list, i) => (
                     <div className="modules" key={i}>
                       <small>{['交互对象', '运输与地形', '装饰与表现'][i]}</small>
                       <div>
                         {list.map((k) => (
-                          <button key={k} onClick={() => add(k)}>
+                          <button
+                            key={k}
+                            title={kinds[k] + ' · 从素材库选择模型并配置该类对象'}
+                            onClick={() => chooserSet(k)}
+                          >
                             <Icon kind={k} />
                             {kinds[k]}
                           </button>
@@ -759,9 +853,9 @@ function App({ initial }: { initial: Project }) {
             <aside className="right">
               <h3>
                 <SlidersHorizontal />
-                {library ? '资源属性' : map ? '地图与笔刷' : '属性检查器'}
+                {assetLibraryPage ? '素材属性' : library ? '资源属性' : map ? '地图与笔刷' : '属性检查器'}
                 <span className="end" />
-                {!library && map && (
+                {!library && !assetLibraryPage && map && (
                   <button
                     onClick={() => {
                       mapSet(false)
@@ -771,9 +865,13 @@ function App({ initial }: { initial: Project }) {
                     返回对象
                   </button>
                 )}
-                {selected.length > 1 && !map && !library && <small>已选 {selected.length}</small>}
+                {selected.length > 1 && !map && !library && !assetLibraryPage && (
+                  <small>已选 {selected.length}</small>
+                )}
               </h3>
-              {library ? (
+              {assetLibraryPage ? (
+                <AssetLibraryPanel />
+              ) : library ? (
                 <div className="scroll">{r && <ResourcePanel key={r.id} r={r} />}</div>
               ) : map ? (
                 <MapPanel />
@@ -802,6 +900,40 @@ function App({ initial }: { initial: Project }) {
             <button onClick={() => remove(menu)}>删除</button>
           </div>
         )}
+        {chooser && (
+          <div className="assetChooser" onClick={() => chooserSet(undefined)}>
+            <div className="assetChooserPanel" onClick={(e) => e.stopPropagation()}>
+              <h3>选择{kinds[chooser]}</h3>
+              <div className="assetChooserGrid">
+                {p.assets
+                  .filter((a) => a.type === 'model' && (a.tags || []).includes(chooser))
+                  .map((a) => (
+                    <button
+                      key={a.id}
+                      onClick={() => {
+                        add(chooser, a.id)
+                        chooserSet(undefined)
+                      }}
+                    >
+                      <Box />
+                      {a.name}
+                    </button>
+                  ))}
+                {!p.assets.some((a) => a.type === 'model' && (a.tags || []).includes(chooser)) && (
+                  <small>素材库中没有符合条件的模型，请先导入或给模型赋予该类型。</small>
+                )}
+              </div>
+              <button
+                onClick={() => {
+                  pageSet('素材库')
+                  chooserSet(undefined)
+                }}
+              >
+                打开素材库
+              </button>
+            </div>
+          </div>
+        )}
         {toast}
       </div>
     </Context.Provider>
@@ -810,6 +942,7 @@ function App({ initial }: { initial: Project }) {
 type ViewProps = {
   library: boolean
   resId: string
+  assetPreview?: boolean
   previewCam: React.MutableRefObject<CameraData>
   flags: Flags
   selected: string[]
@@ -818,7 +951,18 @@ type ViewProps = {
   notify: (m: string) => void
   context: (e: React.MouseEvent, id: string) => void
 }
-function Viewport({ library, resId, previewCam, flags, selected, choose, tab, notify, context }: ViewProps) {
+function Viewport({
+  library,
+  resId,
+  assetPreview = false,
+  previewCam,
+  flags,
+  selected,
+  choose,
+  tab,
+  notify,
+  context,
+}: ViewProps) {
   const { p, o, tool, setTool, edit, brush, pose, setPose } = useEditor()
   const drag = useRef<{
     mode: string
@@ -832,12 +976,17 @@ function Viewport({ library, resId, previewCam, flags, selected, choose, tab, no
     moved: boolean
     token: string
   } | null>(null)
-  const preview = library ? p.resources.find((a) => a.id === resId) : undefined,
+  const material = assetPreview ? p.assets.find((a) => a.id === resId) : undefined
+  const preview = library
+      ? assetPreview && material
+        ? { ...resource(material.name, material.id, '自定义'), size: material.defaultSize || 1 }
+        : p.resources.find((a) => a.id === resId)
+      : undefined,
     cam = library ? previewCam.current : p.cam
   useEffect(() => {
     if (library && preview)
       Object.assign(previewCam.current, { zoom: Math.max(1.5, preview.size * 4), y: preview.size / 2 })
-  }, [library, resId])
+  }, [library, assetPreview, resId])
   const { canvas, stage, backend, compat } = useCanvas(
     p,
     (s, dt) => {
@@ -868,6 +1017,10 @@ function Viewport({ library, resId, previewCam, flags, selected, choose, tab, no
       return
     const x = round(q.x),
       z = round(q.z)
+    const seeded = (n: number) => {
+      const value = Math.sin(n * 12.9898 + x * 78.233 + z * 37.719) * 43758.5453
+      return value - Math.floor(value)
+    }
     if (tool === '模型笔刷') {
       edit(() => {
         if (!p.groups.some((g) => g.id === brush.group)) {
@@ -880,19 +1033,29 @@ function Viewport({ library, resId, previewCam, flags, selected, choose, tab, no
             if (Math.hypot(ix, iz) * space > brush.radius) continue
             const a = entity(
               brush.kind,
-              round(x + ix * space),
-              round(z + iz * space),
+              round(x + ix * space + (seeded(ix * 13 + iz * 17) - 0.5) * brush.randomOffset),
+              round(z + iz * space + (seeded(ix * 19 + iz * 23) - 0.5) * brush.randomOffset),
               kinds[brush.kind],
               brush.model,
             )
-            if (p.objects.some((b) => b.group === brush.group && dist(a, b) < space * 0.92)) continue
+            const randomIndex = ix * 37 + iz * 53
+            a.size = Math.max(0.05, 1 + (seeded(randomIndex + 1) - 0.5) * 2 * brush.randomSize)
+            a.yaw = (seeded(randomIndex + 2) - 0.5) * 2 * brush.randomYaw
+            a.pitch = (seeded(randomIndex + 3) - 0.5) * 2 * brush.randomPitch
+            a.roll = (seeded(randomIndex + 4) - 0.5) * 2 * brush.randomRoll
+            if (brush.autoGround) a.y = floor(p, { x: a.x, z: a.z })
+            if (
+              brush.avoidOverlap &&
+              p.objects.some((b) => b.group === brush.group && dist(a, b) < space * 0.92)
+            )
+              continue
             a.group = brush.group
             p.objects.push(a)
           }
       }, d.token)
     } else if (tool.includes('蒙版')) {
       const l = p.layers.find((a) => a.id === brush.layer) || p.layers.at(-1)
-      if (l)
+      if (l && !l.locked)
         edit(() => {
           const n = first ? 1 : Math.min(150, Math.ceil(dist(d.last, q) / space))
           for (let i = 1; i <= n; i++)
@@ -901,6 +1064,8 @@ function Viewport({ library, resId, previewCam, flags, selected, choose, tab, no
               z: round(d.last.z + ((z - d.last.z) * i) / n),
               erase: tool === '擦除蒙版',
               r: brush.radius,
+              feather: brush.feather,
+              opacity: brush.opacity,
             })
         }, d.token)
     } else if (first || dist(d.last, q) > 1) {
@@ -1060,6 +1225,12 @@ async function boot() {
     if (data) p = parseProject(JSON.stringify(data))
   } catch (e) {
     console.warn(e)
+  }
+  try {
+    const shared = (await assetLibrary()) || []
+    p = mergeLibraryAssets(p || template(), shared)
+  } catch (e) {
+    console.warn('素材库读取失败', e)
   }
   createRoot(document.getElementById('root')!).render(<App initial={p || template()} />)
 }

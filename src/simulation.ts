@@ -1,7 +1,7 @@
 import {
   along,
+  beltPath,
   dist,
-  segments,
   world,
   type XY,
   type Project,
@@ -167,7 +167,7 @@ export class Simulation {
   }
   transport(o: Entity, b: Block) {
     if (!b.running) return
-    const path = segments(o.path),
+    const path = beltPath(o.path),
       length = along(path, 0).length,
       items = this.freight[b.id],
       src = this.bin(this.obj(b.from), b.resource, true),

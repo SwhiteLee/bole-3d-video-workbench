@@ -33,7 +33,7 @@ import {
   rad,
   dist,
   along,
-  segments,
+  beltPath,
   loc,
   world,
   clamp,
@@ -89,6 +89,8 @@ export class Stage {
   mat: StandardMaterial
   ground?: Mesh
   groundKey = ''
+  groundDataKey = ''
+  groundTexture?: DynamicTexture
   guides?: TransformNode
   guideKey = ''
   models = new Map<string, AssetContainer>()
@@ -97,6 +99,10 @@ export class Stage {
   loading = new Map<string, Promise<void>>()
   materials = new Map<string, StandardMaterial>()
   error = (message: string) => console.warn(message)
+  resolveModel(p: Project, model: string) {
+    const asset = p.assets.find((a) => a.id === model)
+    return asset?.builtIn ? asset.modelKey || model.replace(/^builtin:/, '') : model
+  }
   constructor(engine: AbstractEngine) {
     this.engine = engine
     const scene = (this.scene = new Scene(engine))
@@ -140,6 +146,7 @@ export class Stage {
       }
     await Promise.all(
       assets.map((a) => {
+        if (a.builtIn || !a.data) return Promise.resolve()
         if (!this.loading.has(a.id)) {
           this.media.set(a.id, a.data)
           const load = async () => {
@@ -155,6 +162,7 @@ export class Stage {
               await im.decode()
               this.images.set(a.id, im)
               this.groundKey = ''
+              this.groundDataKey = ''
             }
           }
           this.loading.set(
@@ -280,26 +288,45 @@ export class Stage {
     return ray.origin.add(ray.direction.scale(d || 0))
   }
   terrain(p: Project) {
-    const key = [p.width, p.depth, p.ground, JSON.stringify(p.layers)].join()
-    if (this.groundKey === key) return
-    this.groundKey = key
+    const baseKey = [p.width, p.depth, p.ground].join('|')
+    const dataKey = JSON.stringify(p.layers)
+    if (this.groundKey === baseKey && this.groundDataKey === dataKey) return
     const s = this.scene
-    this.ground?.dispose(false, true)
-    const floor = (this.ground = M.CreateGround('ground', { width: p.width, height: p.depth }, s))
-    floor.isPickable = false
-    const m = new StandardMaterial('ground', s)
-    m.specularColor = Color3.Black()
-    floor.material = m
-    m.disableLighting = true
-    if (!p.layers.length) {
-      m.emissiveColor = C(p.ground)
-      return
+    if (this.groundKey !== baseKey || !this.ground || !this.groundTexture) {
+      this.ground?.dispose(false, true)
+      this.groundTexture?.dispose()
+      const floor = (this.ground = M.CreateGround('ground', { width: p.width, height: p.depth }, s))
+      floor.isPickable = false
+      const m = new StandardMaterial('ground', s)
+      m.specularColor = Color3.Black()
+      floor.material = m
+      m.disableLighting = true
+      this.groundKey = baseKey
+      this.groundDataKey = ''
+      if (!p.layers.length) {
+        m.emissiveColor = C(p.ground)
+        this.groundTexture = undefined
+        return
+      }
     }
     const res = Math.min(64, 2048 / Math.max(p.width, p.depth)),
       width = Math.round(p.width * res),
       height = Math.round(p.depth * res)
-    const t = new DynamicTexture('layers', { width, height }, s, true, Texture.TRILINEAR_SAMPLINGMODE)
+    const floor = this.ground!
+    const m = floor.material as StandardMaterial
+    if (!p.layers.length) {
+      m.diffuseTexture = null
+      m.emissiveColor = C(p.ground)
+      this.groundDataKey = dataKey
+      return
+    }
+    const t =
+      this.groundTexture ||
+      new DynamicTexture('layers', { width, height }, s, true, Texture.TRILINEAR_SAMPLINGMODE)
+    this.groundTexture = t
     const ctx = t.getContext() as CanvasRenderingContext2D
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.globalAlpha = 1
     ctx.fillStyle = p.ground
     ctx.fillRect(0, 0, width, height)
     const scratch = document.createElement('canvas')
@@ -307,14 +334,34 @@ export class Stage {
     scratch.height = height
     const c = scratch.getContext('2d')!
     for (const l of p.layers) {
+      if (l.visible === false) continue
       c.clearRect(0, 0, width, height)
-      c.fillStyle = '#fff'
+      c.globalCompositeOperation = 'source-over'
+      c.globalAlpha = 1
+      if (l.fill) {
+        c.fillStyle = '#fff'
+        c.globalAlpha = l.fillOpacity ?? 1
+        c.fillRect(0, 0, width, height)
+      }
       for (const dot of l.strokes) {
+        const opacity = dot.opacity ?? 1
         c.globalCompositeOperation = dot.erase ? 'destination-out' : 'source-over'
+        c.globalAlpha = opacity
         c.beginPath()
-        c.arc(width / 2 + dot.x * res, height / 2 - dot.z * res, dot.r * res, 0, Math.PI * 2)
+        const x = width / 2 + dot.x * res,
+          y = height / 2 - dot.z * res,
+          radius = dot.r * res
+        if ((dot.feather ?? 0) > 0) {
+          const inner = radius * Math.max(0, 1 - dot.feather!)
+          const gradient = c.createRadialGradient(x, y, inner, x, y, radius)
+          gradient.addColorStop(0, 'rgba(255,255,255,1)')
+          gradient.addColorStop(1, 'rgba(255,255,255,0)')
+          c.fillStyle = gradient
+        } else c.fillStyle = '#fff'
+        c.arc(x, y, radius, 0, Math.PI * 2)
         c.fill()
       }
+      c.globalAlpha = 1
       c.globalCompositeOperation = 'source-in'
       const im = this.images.get(l.image)
       if (im) {
@@ -323,12 +370,14 @@ export class Stage {
         c.fillStyle = pattern
       } else c.fillStyle = l.color
       c.fillRect(0, 0, width, height)
-      ctx.globalAlpha = l.opacity
+      ctx.globalAlpha = l.opacity ?? 1
       ctx.drawImage(scratch, 0, 0)
     }
+    ctx.globalAlpha = 1
     t.update()
     m.diffuseTexture = t
     m.emissiveColor = Color3.White()
+    this.groundDataKey = dataKey
   }
   guidesFor(p: Project, v: View) {
     const selected = p.objects.filter((o) => v.selected.includes(o.id))
@@ -402,7 +451,7 @@ export class Stage {
       ring.material = this.material('#fdffdb')
       if (v.path && o.path.length)
         line(
-          [(o.kind === 'belt' ? segments(o.path) : o.path).map((a) => new V(a.x, o.y + 0.8, a.z))],
+          [(o.kind === 'belt' ? beltPath(o.path) : o.path).map((a) => new V(a.x, o.y + 0.8, a.z))],
           '#ffe17c',
         )
       for (const b of o.blocks) {
@@ -442,7 +491,7 @@ export class Stage {
       parent?: TransformNode,
       scale = 1,
     ) => {
-      const it = this.item(key, r.model || 'box', owner, r.color)
+      const it = this.item(key, this.resolveModel(p, r.model || 'box'), owner, r.color)
       const a = world(q, r)
       it.node.parent = parent || null
       it.node.position.set(a.x, a.y, a.z)
@@ -456,7 +505,7 @@ export class Stage {
         if (!o.visible) continue
         const belt = o.blocks.find((b) => b.kind === '运输' && b.enabled)
         if (o.kind === 'belt' && belt) {
-          const path = segments(o.path)
+          const path = beltPath(o.path)
           for (let i = 1; i < path.length; i++) {
             const a = path[i - 1],
               b = path[i],
@@ -464,14 +513,16 @@ export class Stage {
               n = Math.ceil(len)
             for (let j = 0; j < n && j < 1024; j++) {
               const q = along([a, b], ((j + 0.5) * len) / n).pos
+              const corner = Boolean(a.corner || b.corner)
+              const cornerPiece = corner && belt.corner && j === Math.floor(n / 2)
               const it = this.item(
                 o.id + 'line' + i + '-' + j,
-                (i > 1 && !j && belt.corner) || o.model || 'belt',
+                cornerPiece ? this.resolveModel(p, belt.corner) : this.resolveModel(p, o.model || 'belt'),
                 o.id,
               )
               it.node.position.set(q.x, o.y, q.z)
               it.node.rotation.y = q.yaw * rad
-              it.node.scaling.set(o.size, o.size, len / n)
+              it.node.scaling.set(o.size, o.size, cornerPiece ? o.size : len / n)
               if (sim) this.animate(it, belt.running ? belt.runClip : belt.stopClip, frame / 30)
             }
           }
@@ -485,7 +536,7 @@ export class Stage {
         }
         const it = this.item(
             o.id,
-            o.model || (o.kind === 'prop' ? 'pine' : o.kind),
+            this.resolveModel(p, o.model || (o.kind === 'prop' ? 'pine' : o.kind)),
             o.id,
             o.color,
             o.w,

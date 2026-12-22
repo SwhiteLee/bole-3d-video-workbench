@@ -38,6 +38,7 @@ import {
   poses,
   clamp,
   round,
+  resource,
 } from './model'
 import { capacity } from './simulation'
 import { decorations } from './art'
@@ -62,9 +63,29 @@ export type Binding = {
   o: Entity
   edit: (fn: () => void, key?: string) => void
   upload: (type: Asset['type'], apply: (id: string) => void) => void
+  assetId: string
+  setAssetId: (id: string) => void
+  addObject: (kind: Kind, model?: string) => void
+  removeAsset: (id: string) => void
   tool: Tool
   setTool: (t: Tool) => void
-  brush: { kind: Kind; model: string; space: number; radius: number; group: string; layer: string }
+  brush: {
+    kind: Kind
+    model: string
+    space: number
+    radius: number
+    group: string
+    layer: string
+    feather: number
+    opacity: number
+    randomSize: number
+    randomYaw: number
+    randomPitch: number
+    randomRoll: number
+    randomOffset: number
+    avoidOverlap: boolean
+    autoGround: boolean
+  }
   refresh: () => void
   pose: { id: string; clip: string; progress: number; playing: boolean }
   setPose: (v: Binding['pose']) => void
@@ -173,7 +194,7 @@ export const names = (list: { id: string; name: string }[], def = '无') =>
 export function Fields(target: any, refresh?: () => void) {
   return function field(key: string, label: string, opt?: Options | number, max?: number, step?: number) {
     return (
-      <Context.Consumer key={key}>
+      <Context.Consumer key={`${key}-${label}`}>
         {({ edit }) => {
           const set = (value: unknown) => {
             if (refresh) {
@@ -326,6 +347,138 @@ export function ResourcePanel({ r }: { r: Resource }) {
         {r.model === 'box' && f('color', '颜色')}
       </Section>
     </>
+  )
+}
+export function AssetLibraryPanel() {
+  const { p, assetId, setAssetId, edit, upload, addObject, removeAsset } = useEditor()
+  const asset = p.assets.find((a) => a.id === assetId) || p.assets[0]
+  if (!asset) return <p>素材库为空，请从左下角导入模型。</p>
+  const f = Fields(asset)
+  const usedBy = p.objects.filter(
+    (o) =>
+      o.model === asset.id ||
+      o.blocks.some((b) => [b.corner, b.runClip, b.stopClip].includes(asset.id)) ||
+      o.rules.some((r) => [r.image, r.sound].includes(asset.id)),
+  )
+  const referencedElsewhere =
+    p.resources.some((r) => r.model === asset.id) ||
+    p.layers.some((l) => l.image === asset.id) ||
+    p.rules.some((r) => [r.image, r.sound].includes(asset.id))
+  const tags = asset.tags || []
+  const toggleTag = (kind: Kind) =>
+    edit(() => {
+      asset.tags = tags.includes(kind) ? tags.filter((a) => a !== kind) : [...tags, kind]
+    })
+  return (
+    <div className="scroll">
+      <div className="pad">
+        <div className="row">
+          <button onClick={() => upload('model', (id) => setAssetId(id))}>
+            <Upload />
+            导入 GLB
+          </button>
+          <button onClick={() => upload('image', (id) => setAssetId(id))}>
+            <Upload />
+            导入图片
+          </button>
+          <button onClick={() => upload('audio', (id) => setAssetId(id))}>
+            <Upload />
+            导入音效
+          </button>
+        </div>
+      </div>
+      <Section title="素材信息">
+        {f('name', '名称')}
+        {f('category', '素材分类', [
+          '内置素材',
+          '交互对象',
+          '运输与地形',
+          '装饰与表现',
+          '资源模型',
+          '音效',
+          '图片',
+        ])}
+        <small>
+          {asset.builtIn ? '内置素材 · ' : ''}
+          {asset.type === 'model'
+            ? asset.clips.length + ' 个动画 · ' + asset.bones.length + ' 根骨骼'
+            : asset.type}
+        </small>
+        {asset.type === 'model' && (
+          <>
+            <Section title="可赋予类型">
+              <div className="taggrid">
+                {(
+                  [
+                    'hero',
+                    'npc',
+                    'car',
+                    'maker',
+                    'store',
+                    'shop',
+                    'belt',
+                    'deck',
+                    'ramp',
+                    'prop',
+                    'fx',
+                  ] as Kind[]
+                ).map((kind) => (
+                  <button
+                    key={kind}
+                    className={tags.includes(kind) ? 'on' : ''}
+                    onClick={() => toggleTag(kind)}
+                    title={kinds[kind] + ' · 将此素材允许用于该对象类型'}
+                  >
+                    <Icon kind={kind} />
+                    {kinds[kind]}
+                  </button>
+                ))}
+              </div>
+            </Section>
+            <Section title="默认变换">
+              {f('defaultSize', '默认大小', 0.01)}
+              {f('defaultYaw', '默认方向')}
+              {f('defaultPitch', '默认俯仰')}
+              {f('defaultRoll', '默认侧倾')}
+              {f('origin', '模型原点', ['底部', '中心', '原始'])}
+            </Section>
+            <Clip obj={{ ...resource(asset.name, asset.id, '自定义'), size: asset.defaultSize || 1 }} />
+            <div className="row">
+              {[...new Set(tags)].map((kind) => (
+                <button key={kind} onClick={() => addObject(kind, asset.id)}>
+                  放置{icons[kind] ? kinds[kind] : '对象'}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <button
+          className="outlined"
+          onClick={() => upload(asset.type, (id) => setAssetId(id))}
+          disabled={asset.builtIn}
+        >
+          替换素材
+        </button>
+        {!asset.builtIn && (
+          <button onClick={() => removeAsset(asset.id)} disabled={usedBy.length > 0 || referencedElsewhere}>
+            {usedBy.length || referencedElsewhere
+              ? '素材仍被工程内容引用'
+              : '删除素材'}
+          </button>
+        )}
+      </Section>
+      <Section title="引用对象" open={false}>
+        {usedBy.length ? (
+          usedBy.map((o) => (
+            <button key={o.id} onClick={() => setAssetId(o.model)}>
+              {o.name}
+            </button>
+          ))
+        ) : (
+          <small>当前工程没有引用此素材。</small>
+        )}
+      </Section>
+    </div>
   )
 }
 export function PointFields({ b }: { b: Block }) {
@@ -809,6 +962,12 @@ export function MapPanel() {
     g = Fields(b, refresh)
   const active = p.layers.find((a) => a.id === b.layer) || p.layers.at(-1),
     index = active ? p.layers.indexOf(active) : -1
+  if (active) {
+    active.visible ??= true
+    active.locked ??= false
+    active.fill ??= false
+    active.fillOpacity ??= 1
+  }
   function add(water: boolean) {
     edit(() => {
       b.layer = id()
@@ -865,15 +1024,34 @@ export function MapPanel() {
             {Fields(active)('color', '底色')}
             {Fields(active)('tile', '平铺大小', 0.1)}
             {Fields(active)('opacity', '不透明度', 0, 1, 0.05)}
+            {Fields(active)('visible', '显示图层')}
+            {Fields(active)('locked', '锁定图层')}
             <div className="row">
               <button onClick={() => sort(1)}>上移</button>
               <button onClick={() => sort(-1)}>下移</button>
               <button onClick={() => edit(() => p.layers.splice(index, 1))}>删除</button>
             </div>
-            {g('radius', '笔刷半径', 0.1, 64)}
+            {g('radius', '笔刷大小', 0.1, 64)}
+            {g('feather', '羽化', 0, 1, 0.05)}
+            {g('opacity', '绘制强度', 0, 1, 0.05)}
+            {Fields(active)('fillOpacity', '填充强度', 0, 1, 0.05)}
             <div className="row">
               {mode('绘制蒙版')}
               {mode('擦除蒙版')}
+              <button onClick={() => active && edit(() => (active.fill = !active.fill))}>
+                {active?.fill ? '取消填充' : '整层填充'}
+              </button>
+              <button
+                onClick={() =>
+                  active &&
+                  edit(() => {
+                    active.strokes = []
+                    active.fill = false
+                  })
+                }
+              >
+                清空
+              </button>
             </div>
           </>
         )}
@@ -892,6 +1070,13 @@ export function MapPanel() {
         })}
         {g('radius', '笔刷半径', 0.1, 20)}
         {g('space', '模型间距', 0.1, 30)}
+        {g('randomSize', '随机大小', 0, 1, 0.01)}
+        {g('randomYaw', '随机水平旋转', 0, 180, 1)}
+        {g('randomPitch', '随机俯仰', 0, 45, 1)}
+        {g('randomRoll', '随机侧倾', 0, 45, 1)}
+        {g('randomOffset', '随机位置偏移', 0, 2, 0.01)}
+        {g('avoidOverlap', '避免模型重叠')}
+        {g('autoGround', '自动贴地')}
         {g('group', '笔刷分组', names(p.groups, '自动创建'))}
         <button
           onClick={() =>

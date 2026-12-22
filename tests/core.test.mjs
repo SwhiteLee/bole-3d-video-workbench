@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { blank, entity, block, rule, sample, world, along, segments } from '../src/model.ts'
+import { blank, entity, block, rule, sample, world, along, segments, beltPath, dist } from '../src/model.ts'
 import { Simulation, replay, bag } from '../src/simulation.ts'
 import { inside, overlaps, move, floor, cameraAt } from '../src/motion.ts'
 import { parseProject } from '../src/io.ts'
@@ -180,6 +180,33 @@ test('四向路径与镜头插值', () => {
     ).x,
     2,
   )
+})
+test('传送带拐角使用圆角路径，资源位置和朝向连续', () => {
+  const path = beltPath(
+      [
+        { x: 0, z: 0 },
+        { x: 4, z: 0 },
+        { x: 4, z: 4 },
+      ],
+      0.5,
+    ),
+    total = along(path, 0).length
+  assert(path.some((point) => point.corner))
+  assert.equal(path.filter((point) => point.corner).length, 8)
+  assert(Math.abs(total - (7 + Math.PI / 4)) < 0.03)
+  let previous = along(path, 0).pos
+  let previousYaw = previous.yaw
+  for (let at = 0.05; at < total; at += 0.05) {
+    const current = along(path, at).pos
+    assert(dist(previous, current) <= 0.08)
+    let delta = Math.abs(current.yaw - previousYaw)
+    if (delta > 180) delta = 360 - delta
+    assert(delta < 16)
+    previous = current
+    previousYaw = current.yaw
+  }
+  const corner = along(path, 3.5 + Math.PI / 8).pos
+  assert(corner.x > 3.45 && corner.z > 0.05)
 })
 test('录制与重放在 450 帧后得到相同库存、位置和事件序列', () => {
   const p = sample(),

@@ -279,6 +279,56 @@ export type Asset = {
   clips: string[]
   bones: string[]
   bounds: number[]
+  builtIn?: boolean
+  category?: '内置素材' | '交互对象' | '运输与地形' | '装饰与表现' | '资源模型' | '音效' | '图片'
+  tags?: Kind[]
+  modelKey?: string
+  defaultSize?: number
+  defaultYaw?: number
+  defaultPitch?: number
+  defaultRoll?: number
+  origin?: '底部' | '中心' | '原始'
+}
+export function builtinAssets(): Asset[] {
+  const items: [string, string, Kind[], Asset['category']][] = [
+    ['fox', '狐狸角色', ['hero', 'npc'], '内置素材'],
+    ['maker', '松木加工厂', ['maker', 'prop'], '内置素材'],
+    ['store', '木材仓库', ['store', 'prop'], '内置素材'],
+    ['shop', '海湾商店', ['shop', 'prop'], '内置素材'],
+    ['car', '小型载具', ['car'], '内置素材'],
+    ['belt', '传送带直段', ['belt'], '内置素材'],
+    ['deck', '平台', ['deck', 'prop'], '内置素材'],
+    ['ramp', '斜坡', ['ramp', 'prop'], '内置素材'],
+    ['pine', '云杉', ['prop'], '内置素材'],
+    ['oak', '阔叶树', ['prop'], '内置素材'],
+    ['rock', '山石', ['prop'], '内置素材'],
+    ['bush', '花丛', ['prop'], '内置素材'],
+    ['lamp', '路灯', ['prop'], '内置素材'],
+    ['fence', '木围栏', ['prop'], '内置素材'],
+    ['crate', '货箱', ['prop', 'store'], '内置素材'],
+    ['fx', '粒子表现', ['fx'], '内置素材'],
+    ['log', '原木模型', ['prop'], '资源模型'],
+    ['plank', '木板模型', ['prop'], '资源模型'],
+    ['coin', '金币模型', ['prop'], '资源模型'],
+  ]
+  return items.map(([id, name, tags, category]) => ({
+    id: 'builtin:' + id,
+    name,
+    type: 'model',
+    data: '',
+    clips: [],
+    bones: [],
+    bounds: [],
+    builtIn: true,
+    category,
+    tags,
+    defaultSize: 1,
+    defaultYaw: 0,
+    defaultPitch: 0,
+    defaultRoll: 0,
+    origin: '底部',
+    modelKey: id,
+  }))
 }
 export type Layer = {
   id: string
@@ -288,7 +338,11 @@ export type Layer = {
   color: string
   opacity: number
   tile: number
-  strokes: { x: number; z: number; r: number; erase: boolean }[]
+  visible?: boolean
+  locked?: boolean
+  fill?: boolean
+  fillOpacity?: number
+  strokes: { x: number; z: number; r: number; erase: boolean; feather?: number; opacity?: number }[]
 }
 export type Input = { x: number; z: number; keys: string[]; events?: string[] }
 export type Cue = { frame: number; owner: string; event: string; n: number; actor: string }
@@ -313,7 +367,7 @@ export function blank() {
     money: 60,
     cam: camera(),
     objects: [hero],
-    assets: [] as Asset[],
+    assets: builtinAssets(),
     resources: [
       { ...resource(), id: 'wood' },
       { ...resource('木板', 'plank', '成品'), id: 'board' },
@@ -450,6 +504,44 @@ export function segments(path: XY[]) {
     if (a && a.x !== p.x && a.z !== p.z) out.push({ x: p.x, z: a.z })
     if (!a || a.x !== p.x || a.z !== p.z) out.push(p)
   }
+  return out
+}
+export type BeltPoint = XY & { corner?: boolean }
+export function beltPath(path: XY[], radius = 0.42): BeltPoint[] {
+  const raw = segments(path)
+  if (raw.length < 2) return raw
+  const out: BeltPoint[] = [{ ...raw[0] }]
+  for (let i = 1; i < raw.length - 1; i++) {
+    const prev = raw[i - 1],
+      point = raw[i],
+      next = raw[i + 1]
+    const l1 = dist(prev, point),
+      l2 = dist(point, next)
+    const d1 = { x: (point.x - prev.x) / Math.max(l1, 0.001), z: (point.z - prev.z) / Math.max(l1, 0.001) }
+    const d2 = { x: (next.x - point.x) / Math.max(l2, 0.001), z: (next.z - point.z) / Math.max(l2, 0.001) }
+    const turn = Math.abs(d1.x * d2.z - d1.z * d2.x) > 0.5
+    if (!turn) {
+      out.push({ ...point })
+      continue
+    }
+    const r = Math.min(radius, l1 / 2, l2 / 2)
+    const entry = { x: point.x - d1.x * r, z: point.z - d1.z * r }
+    const exit = { x: point.x + d2.x * r, z: point.z + d2.z * r }
+    const center = { x: entry.x + d2.x * r, z: entry.z + d2.z * r }
+    const start = Math.atan2(entry.z - center.z, entry.x - center.x)
+    let end = Math.atan2(exit.z - center.z, exit.x - center.x)
+    const cross = d1.x * d2.z - d1.z * d2.x
+    if (cross > 0) while (end < start) end += Math.PI * 2
+    else while (end > start) end -= Math.PI * 2
+    out.push({ ...entry })
+    const count = 8
+    for (let j = 1; j <= count; j++) {
+      const t = j / count,
+        angle = start + (end - start) * t
+      out.push({ x: center.x + Math.cos(angle) * r, z: center.z + Math.sin(angle) * r, corner: true })
+    }
+  }
+  out.push({ ...raw.at(-1)! })
   return out
 }
 export const dist = (a: XY, b: XY) => Math.hypot(a.x - b.x, a.z - b.z)
