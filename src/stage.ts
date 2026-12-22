@@ -276,9 +276,26 @@ export class Stage {
       this.scene,
     )
     ribbon.parent = node
-    ribbon.material = this.material('#343941')
+    ribbon.material = this.material('#364056')
     ribbon.metadata = { owner }
     ribbon.isPickable = true
+    const baseMeshes: Mesh[] = []
+    const baseDepth = width * 0.53
+    for (const [top, bottom] of [
+      [left, left.map((p) => new V(p.x, p.y - baseDepth, p.z))],
+      [right, right.map((p) => new V(p.x, p.y - baseDepth, p.z))],
+    ]) {
+      const side = M.CreateRibbon(
+        key + '-base-' + baseMeshes.length,
+        { pathArray: [top, bottom], sideOrientation: Mesh.DOUBLESIDE, closeArray: false, closePath: false },
+        this.scene,
+      )
+      side.parent = node
+      side.material = this.material('#364056')
+      side.metadata = { owner }
+      side.isPickable = true
+      baseMeshes.push(side)
+    }
     const edges = [left, right].map((path, i) => {
       const edge = M.CreateTube(
         key + '-edge-' + i,
@@ -291,8 +308,49 @@ export class Stage {
       edge.isPickable = true
       return edge
     })
+    const verticals: Mesh[] = [],
+      crossbars: Mesh[] = []
     const marks: Mesh[] = []
     const total = along(points, 0).length
+    const step = Math.max(0.3, width * 0.52)
+    for (let at = step * 0.5; at < total; at += step) {
+      const q = along(points, at).pos,
+        yaw = q.yaw * rad,
+        normal = new V(Math.cos(yaw), 0, -Math.sin(yaw))
+      for (const side of [-1, 1]) {
+        const bar = M.CreateBox(
+          key + '-vertical-' + at + '-' + side,
+          { width: width * 0.08, height: width * 0.18, depth: width * 0.14 },
+          this.scene,
+        )
+        bar.parent = node
+        bar.position.set(
+          q.x + normal.x * side * width * 0.47,
+          y - width * 0.07,
+          q.z + normal.z * side * width * 0.47,
+        )
+        bar.rotation.y = yaw
+        bar.material = this.material('#ffbe31')
+        bar.metadata = { owner }
+        bar.isPickable = true
+        verticals.push(bar)
+      }
+    }
+    for (let at = width * 0.16; at < total; at += Math.max(0.22, width * 0.3)) {
+      const q = along(points, at).pos,
+        bar = M.CreateBox(
+          key + '-crossbar-' + at,
+          { width: width * 0.84, height: width * 0.027, depth: width * 0.22 },
+          this.scene,
+        )
+      bar.parent = node
+      bar.position.set(q.x, y + width * 0.012, q.z)
+      bar.rotation.y = q.yaw * rad
+      bar.material = this.material('#535762')
+      bar.metadata = { owner }
+      bar.isPickable = true
+      crossbars.push(bar)
+    }
     for (let at = 0.75; at < total - 0.2; at += 1.25) {
       const q = along(points, at).pos,
         yaw = q.yaw * rad,
@@ -308,7 +366,7 @@ export class Stage {
             this.scene,
           )
         arm.parent = node
-        arm.material = this.material('#d6dbe0')
+        arm.material = this.material('#cfd5db')
         marks.push(arm)
       }
     }
@@ -334,7 +392,10 @@ export class Stage {
       bones: new Map<string, TransformNode>(),
       dispose: () => {
         ribbon.dispose()
+        baseMeshes.forEach((mesh) => mesh.dispose())
         edges.forEach((edge) => edge.dispose())
+        verticals.forEach((bar) => bar.dispose())
+        crossbars.forEach((bar) => bar.dispose())
         marks.forEach((mark) => mark.dispose())
         picks.forEach((pick) => pick.dispose())
         node.dispose()
