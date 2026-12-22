@@ -312,17 +312,33 @@ export class Stage {
       crossbars: Mesh[] = []
     const marks: Mesh[] = []
     const total = along(points, 0).length
-    const step = Math.max(0.3, width * 0.52)
+    const cornerSegments: { start: number; end: number; corner: boolean }[] = []
+    let cursor = 0
+    for (let i = 1; i < points.length; i++) {
+      const length = dist(points[i - 1], points[i])
+      cornerSegments.push({ start: cursor, end: cursor + length, corner: Boolean(points[i - 1].corner && points[i].corner) })
+      cursor += length
+    }
+    const isCornerAt = (at: number) => cornerSegments.some((segment) => segment.corner && at >= segment.start && at <= segment.end)
+    const step = Math.max(0.22, width * 0.32)
+    let verticalIndex = 0
     for (let at = step * 0.5; at < total; at += step) {
       const q = along(points, at).pos,
         yaw = q.yaw * rad,
         normal = new V(Math.cos(yaw), 0, -Math.sin(yaw))
       for (const side of [-1, 1]) {
-        const bar = M.CreateBox(
-          key + '-vertical-' + at + '-' + side,
-          { width: width * 0.08, height: width * 0.18, depth: width * 0.14 },
-          this.scene,
-        )
+        const fan = isCornerAt(at),
+          bar = fan
+            ? M.CreateCylinder(
+                key + '-fan-' + verticalIndex + '-' + side,
+                { diameter: width * 0.17, height: width * 0.18, tessellation: 8, arc: 0.58 },
+                this.scene,
+              )
+            : M.CreateBox(
+                key + '-vertical-' + verticalIndex + '-' + side,
+                { width: width * 0.08, height: width * 0.18, depth: width * 0.14 },
+                this.scene,
+              )
         bar.parent = node
         bar.position.set(
           q.x + normal.x * side * width * 0.47,
@@ -330,10 +346,12 @@ export class Stage {
           q.z + normal.z * side * width * 0.47,
         )
         bar.rotation.y = yaw
+        if (fan) bar.rotation.y += side * Math.PI * 0.16
         bar.material = this.material('#ffbe31')
         bar.metadata = { owner }
         bar.isPickable = true
         verticals.push(bar)
+        verticalIndex++
       }
     }
     for (let at = width * 0.16; at < total; at += Math.max(0.22, width * 0.3)) {
@@ -362,7 +380,7 @@ export class Stage {
         const start = tail.add(normal.scale(side * width * 0.13)),
           arm = M.CreateTube(
             key + '-mark-' + at + '-' + side,
-            { path: [start, tip], radius: Math.max(0.018, width * 0.022), tessellation: 5 },
+            { path: [start, tip], radius: Math.max(0.008, width * 0.012), tessellation: 5 },
             this.scene,
           )
         arm.parent = node
