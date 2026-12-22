@@ -507,6 +507,7 @@ export function segments(path: XY[]) {
   return out
 }
 export type BeltPoint = XY & { corner?: boolean }
+export const beltRadius = (size = 1) => Math.max(0.72 * size, 0.42)
 export function beltPath(path: XY[], radius = 0.42): BeltPoint[] {
   const raw = segments(path)
   if (raw.length < 2) return raw
@@ -533,7 +534,7 @@ export function beltPath(path: XY[], radius = 0.42): BeltPoint[] {
     const cross = d1.x * d2.z - d1.z * d2.x
     if (cross > 0) while (end < start) end += Math.PI * 2
     else while (end > start) end -= Math.PI * 2
-    out.push({ ...entry })
+    out.push({ ...entry, corner: true })
     const count = 8
     for (let j = 1; j <= count; j++) {
       const t = j / count,

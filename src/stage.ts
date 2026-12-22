@@ -33,6 +33,7 @@ import {
   rad,
   dist,
   along,
+  beltRadius,
   beltPath,
   loc,
   world,
@@ -231,6 +232,61 @@ export class Stage {
       bones,
       dispose: () => {
         cleanup()
+        node.dispose()
+      },
+    }
+    this.items.set(key, item)
+    return item
+  }
+  beltCorner(key: string, points: { x: number; z: number }[], owner: string, width: number, y: number) {
+    this.used.add(key)
+    const token = ['curve', width, y, ...points.flatMap((p) => [p.x, p.z])].join(':')
+    const existing = this.items.get(key)
+    if (existing?.model === token && !existing.node.isDisposed()) return existing
+    existing?.dispose()
+    const node = new TransformNode(key, this.scene),
+      left: Vector3[] = [],
+      right: Vector3[] = []
+    for (let i = 0; i < points.length; i++) {
+      const before = points[Math.max(0, i - 1)],
+        after = points[Math.min(points.length - 1, i + 1)],
+        dx = after.x - before.x,
+        dz = after.z - before.z,
+        length = Math.max(0.001, Math.hypot(dx, dz)),
+        nx = -dz / length,
+        nz = dx / length
+      left.push(new V(points[i].x + nx * width * 0.5, y, points[i].z + nz * width * 0.5))
+      right.push(new V(points[i].x - nx * width * 0.5, y, points[i].z - nz * width * 0.5))
+    }
+    const ribbon = M.CreateRibbon(
+      key + '-surface',
+      { pathArray: [left, right], sideOrientation: Mesh.DOUBLESIDE, closeArray: false, closePath: false },
+      this.scene,
+    )
+    ribbon.parent = node
+    ribbon.material = this.material('#343941')
+    ribbon.metadata = { owner }
+    ribbon.isPickable = true
+    const edges = [left, right].map((path, i) => {
+      const edge = M.CreateTube(
+        key + '-edge-' + i,
+        { path, radius: Math.max(0.025, width * 0.045), tessellation: 6 },
+        this.scene,
+      )
+      edge.parent = node
+      edge.material = this.material('#f5ae2f')
+      edge.metadata = { owner }
+      edge.isPickable = true
+      return edge
+    })
+    const item = {
+      model: token,
+      node,
+      groups: [] as AnimationGroup[],
+      bones: new Map<string, TransformNode>(),
+      dispose: () => {
+        ribbon.dispose()
+        edges.forEach((edge) => edge.dispose())
         node.dispose()
       },
     }
@@ -451,7 +507,7 @@ export class Stage {
       ring.material = this.material('#fdffdb')
       if (v.path && o.path.length)
         line(
-          [(o.kind === 'belt' ? beltPath(o.path) : o.path).map((a) => new V(a.x, o.y + 0.8, a.z))],
+          [(o.kind === 'belt' ? beltPath(o.path, beltRadius(o.size)) : o.path).map((a) => new V(a.x, o.y + 0.8, a.z))],
           '#ffe17c',
         )
       for (const b of o.blocks) {
@@ -505,27 +561,46 @@ export class Stage {
         if (!o.visible) continue
         const belt = o.blocks.find((b) => b.kind === '运输' && b.enabled)
         if (o.kind === 'belt' && belt) {
-          const path = beltPath(o.path)
+          const path = beltPath(o.path, beltRadius(o.size))
+          let cornerRun: { x: number; z: number }[] = []
+          let cornerIndex = 0
+          const flushCorner = () => {
+            if (cornerRun.length >= 2) {
+              const key = o.id + 'corner' + cornerIndex++
+              if (belt.corner) {
+                const middle = along(cornerRun, along(cornerRun, 0).length / 2).pos
+                const it = this.item(key, this.resolveModel(p, belt.corner), o.id)
+                it.node.position.set(middle.x, o.y, middle.z)
+                it.node.rotation.y = middle.yaw * rad
+                it.node.scaling.setAll(o.size)
+              } else this.beltCorner(key, cornerRun, o.id, o.size, o.y + 0.56 * o.size)
+            }
+            cornerRun = []
+          }
           for (let i = 1; i < path.length; i++) {
             const a = path[i - 1],
               b = path[i],
-              len = dist(a, b),
-              n = Math.ceil(len)
+              isCorner = Boolean(a.corner && b.corner)
+            if (b.corner && !cornerRun.length) cornerRun.push(b)
+            if (b.corner && cornerRun.at(-1) !== b) cornerRun.push(b)
+            if (isCorner) continue
+            if (a.corner) flushCorner()
+            const len = dist(a, b),
+              n = Math.max(1, Math.ceil(len))
             for (let j = 0; j < n && j < 1024; j++) {
               const q = along([a, b], ((j + 0.5) * len) / n).pos
-              const corner = Boolean(a.corner || b.corner)
-              const cornerPiece = corner && belt.corner && j === Math.floor(n / 2)
               const it = this.item(
                 o.id + 'line' + i + '-' + j,
-                cornerPiece ? this.resolveModel(p, belt.corner) : this.resolveModel(p, o.model || 'belt'),
+                this.resolveModel(p, o.model || 'belt'),
                 o.id,
               )
               it.node.position.set(q.x, o.y, q.z)
               it.node.rotation.y = q.yaw * rad
-              it.node.scaling.set(o.size, o.size, cornerPiece ? o.size : len / n)
+              it.node.scaling.set(o.size, o.size, len / n)
               if (sim) this.animate(it, belt.running ? belt.runClip : belt.stopClip, frame / 30)
             }
           }
+          flushCorner()
           for (const [j, f] of (sim?.freight[belt.id] || []).entries()) {
             const pos = along(path, f.at).pos,
               r = p.resources.find((a) => a.id === f.resource)

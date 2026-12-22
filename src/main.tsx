@@ -1084,12 +1084,13 @@ function Viewport({
       hit = stage.current.pick(e.nativeEvent.offsetX, e.nativeEvent.offsetY),
       q = point(e)
     el.setPointerCapture(e.pointerId)
+    const pathTool = tool === '绘制路线' || tool === '铺设传送带'
     let mode =
       e.button === 2 || library
         ? 'rotate'
         : e.button === 1
           ? 'pan'
-          : tool !== '选择'
+          : tool !== '选择' && !(pathTool && hit?.owner)
             ? 'paint'
             : hit?.handle
               ? 'handle'

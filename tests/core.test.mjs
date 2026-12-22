@@ -192,7 +192,7 @@ test('传送带拐角使用圆角路径，资源位置和朝向连续', () => {
     ),
     total = along(path, 0).length
   assert(path.some((point) => point.corner))
-  assert.equal(path.filter((point) => point.corner).length, 8)
+  assert.equal(path.filter((point) => point.corner).length, 9)
   assert(Math.abs(total - (7 + Math.PI / 4)) < 0.03)
   let previous = along(path, 0).pos
   let previousYaw = previous.yaw
