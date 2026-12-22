@@ -33,6 +33,8 @@ import {
   rad,
   dist,
   along,
+  alongChunks,
+  beltChunks,
   beltRadius,
   beltPath,
   loc,
@@ -43,6 +45,7 @@ import {
   type Entity,
   type Resource,
   type Asset,
+  type BeltPoint,
 } from './model'
 import { Simulation, bag } from './simulation'
 export type View = {
@@ -177,7 +180,16 @@ export class Stage {
       }),
     )
   }
-  item(key: string, model: string, owner: string, color = '#ffb64a', w = 1, d = 1, h = 1) {
+  item(
+    key: string,
+    model: string,
+    owner: string,
+    color = '#ffb64a',
+    w = 1,
+    d = 1,
+    h = 1,
+    segment?: number,
+  ) {
     this.used.add(key)
     const token = [model, color, w, d, h, this.models.has(model)].join(':')
     const existing = this.items.get(key)
@@ -222,7 +234,7 @@ export class Stage {
       m.setEnabled(true)
     }
     for (const m of node.getChildMeshes()) {
-      m.metadata = { owner }
+      m.metadata = segment === undefined ? { owner } : { owner, segment }
       m.isPickable = !!owner && model !== 'shadow'
     }
     const item = {
@@ -238,9 +250,9 @@ export class Stage {
     this.items.set(key, item)
     return item
   }
-  beltCorner(key: string, points: { x: number; z: number }[], owner: string, width: number, y: number) {
+  beltSurface(key: string, points: BeltPoint[], owner: string, width: number, y: number) {
     this.used.add(key)
-    const token = ['curve', width, y, ...points.flatMap((p) => [p.x, p.z])].join(':')
+    const token = ['belt', width, y, ...points.flatMap((p) => [p.x, p.z, p.segment ?? -1])].join(':')
     const existing = this.items.get(key)
     if (existing?.model === token && !existing.node.isDisposed()) return existing
     existing?.dispose()
@@ -279,6 +291,42 @@ export class Stage {
       edge.isPickable = true
       return edge
     })
+    const marks: Mesh[] = []
+    const total = along(points, 0).length
+    for (let at = 0.75; at < total - 0.2; at += 1.25) {
+      const q = along(points, at).pos,
+        yaw = q.yaw * rad,
+        tangent = new V(Math.sin(yaw), 0, Math.cos(yaw)),
+        normal = new V(Math.cos(yaw), 0, -Math.sin(yaw)),
+        tip = new V(q.x, y + width * 0.022, q.z).add(tangent.scale(width * 0.16)),
+        tail = new V(q.x, y + width * 0.022, q.z).subtract(tangent.scale(width * 0.13))
+      for (const side of [-1, 1]) {
+        const start = tail.add(normal.scale(side * width * 0.13)),
+          arm = M.CreateTube(
+            key + '-mark-' + at + '-' + side,
+            { path: [start, tip], radius: Math.max(0.018, width * 0.022), tessellation: 5 },
+            this.scene,
+          )
+        arm.parent = node
+        arm.material = this.material('#d6dbe0')
+        marks.push(arm)
+      }
+    }
+    const picks: Mesh[] = []
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1],
+        b = points[i],
+        length = dist(a, b)
+      if (length < 0.001) continue
+      const pick = M.CreateBox(key + '-pick-' + i, { width: width * 1.04, height: 0.08, depth: length + 0.08 }, this.scene)
+      pick.parent = node
+      pick.position.set((a.x + b.x) / 2, y + 0.035, (a.z + b.z) / 2)
+      pick.rotation.y = Math.atan2(b.x - a.x, b.z - a.z)
+      pick.visibility = 0.001
+      pick.isPickable = true
+      pick.metadata = { owner, segment: b.segment ?? a.segment ?? i - 1 }
+      picks.push(pick)
+    }
     const item = {
       model: token,
       node,
@@ -287,6 +335,8 @@ export class Stage {
       dispose: () => {
         ribbon.dispose()
         edges.forEach((edge) => edge.dispose())
+        marks.forEach((mark) => mark.dispose())
+        picks.forEach((pick) => pick.dispose())
         node.dispose()
       },
     }
@@ -336,7 +386,7 @@ export class Stage {
   }
   pick(x: number, y: number) {
     const hit = this.scene.pick(x, y)
-    return hit.pickedMesh?.metadata as { owner: string; handle?: string } | undefined
+    return hit.pickedMesh?.metadata as { owner: string; handle?: string; segment?: number } | undefined
   }
   point(x: number, y: number, height = 0) {
     const ray = this.scene.createPickingRay(x, y, Matrix.Identity(), this.camera)
@@ -446,6 +496,7 @@ export class Stage {
       v.collision,
       v.mounts,
       selected,
+      v.path ? p.objects.map((o) => [o.id, o.path, o.pathCuts]) : 0,
       v.collision ? p.objects.map((o) => [o.x, o.y, o.z, o.yaw, o.collision, o.visible]) : 0,
     ])
     if (key === this.guideKey) return
@@ -474,10 +525,40 @@ export class Stage {
       m.rotation.y = pos.yaw * rad
       m.isPickable = false
     }
+    const beltCollision = (path: BeltPoint[], width: number, y: number) => {
+      const left: Vector3[] = [],
+        right: Vector3[] = []
+      for (let i = 0; i < path.length; i++) {
+        const before = path[Math.max(0, i - 1)],
+          after = path[Math.min(path.length - 1, i + 1)],
+          dx = after.x - before.x,
+          dz = after.z - before.z,
+          length = Math.max(0.001, Math.hypot(dx, dz)),
+          nx = -dz / length,
+          nz = dx / length
+        left.push(new V(path[i].x + nx * width * 0.5, y, path[i].z + nz * width * 0.5))
+        right.push(new V(path[i].x - nx * width * 0.5, y, path[i].z - nz * width * 0.5))
+      }
+      const m = M.CreateRibbon('belt-collision', {
+        pathArray: [left, right],
+        sideOrientation: Mesh.DOUBLESIDE,
+        closeArray: false,
+        closePath: false,
+      }, this.scene)
+      m.parent = root
+      m.material = this.material('#ff695a', 0.38)
+      m.isPickable = false
+    }
     if (v.collision)
       for (const o of p.objects) {
         const b = o.collision
-        if (!o.visible || !b.enabled) continue
+        if (!o.visible) continue
+        if (o.kind === 'belt' && o.path.length) {
+          for (const path of beltChunks(o.path, o.pathCuts, beltRadius(o.size)))
+            beltCollision(path, o.size, o.y + Math.max(0.04, o.h * 0.5))
+          continue
+        }
+        if (!b.enabled) continue
         const m =
           b.shape === '盒体'
             ? M.CreateBox('volume', {}, this.scene)
@@ -505,11 +586,13 @@ export class Stage {
       )
       attach(ring, o, 0.055)
       ring.material = this.material('#fdffdb')
-      if (v.path && o.path.length)
-        line(
-          [(o.kind === 'belt' ? beltPath(o.path, beltRadius(o.size)) : o.path).map((a) => new V(a.x, o.y + 0.8, a.z))],
-          '#ffe17c',
-        )
+      if (v.path && o.path.length) {
+        const paths =
+          o.kind === 'belt'
+            ? beltChunks(o.path, o.pathCuts, beltRadius(o.size))
+            : [o.path]
+        line(paths.map((path) => path.map((a) => new V(a.x, o.y + 0.8, a.z))), '#ffe17c')
+      }
       for (const b of o.blocks) {
         const mount = b.kind === '携带'
         if (mount ? !v.mounts : !v.points) continue
@@ -561,48 +644,39 @@ export class Stage {
         if (!o.visible) continue
         const belt = o.blocks.find((b) => b.kind === '运输' && b.enabled)
         if (o.kind === 'belt' && belt) {
-          const path = beltPath(o.path, beltRadius(o.size))
-          let cornerRun: { x: number; z: number }[] = []
-          let cornerIndex = 0
-          const flushCorner = () => {
-            if (cornerRun.length >= 2) {
-              const key = o.id + 'corner' + cornerIndex++
-              if (belt.corner) {
-                const middle = along(cornerRun, along(cornerRun, 0).length / 2).pos
-                const it = this.item(key, this.resolveModel(p, belt.corner), o.id)
-                it.node.position.set(middle.x, o.y, middle.z)
-                it.node.rotation.y = middle.yaw * rad
-                it.node.scaling.setAll(o.size)
-              } else this.beltCorner(key, cornerRun, o.id, o.size, o.y + 0.56 * o.size)
+          const chunks = beltChunks(o.path, o.pathCuts, beltRadius(o.size)),
+            procedural = !o.model || o.model === 'belt' || o.model === 'builtin:belt'
+          for (const [chunkIndex, path] of chunks.entries()) {
+            if (procedural) {
+              this.beltSurface(o.id + 'belt' + chunkIndex, path, o.id, o.size, o.y + 0.56 * o.size)
+              continue
             }
-            cornerRun = []
-          }
-          for (let i = 1; i < path.length; i++) {
-            const a = path[i - 1],
-              b = path[i],
-              isCorner = Boolean(a.corner && b.corner)
-            if (b.corner && !cornerRun.length) cornerRun.push(b)
-            if (b.corner && cornerRun.at(-1) !== b) cornerRun.push(b)
-            if (isCorner) continue
-            if (a.corner) flushCorner()
-            const len = dist(a, b),
-              n = Math.max(1, Math.ceil(len))
-            for (let j = 0; j < n && j < 1024; j++) {
-              const q = along([a, b], ((j + 0.5) * len) / n).pos
-              const it = this.item(
-                o.id + 'line' + i + '-' + j,
-                this.resolveModel(p, o.model || 'belt'),
-                o.id,
-              )
-              it.node.position.set(q.x, o.y, q.z)
-              it.node.rotation.y = q.yaw * rad
-              it.node.scaling.set(o.size, o.size, len / n)
-              if (sim) this.animate(it, belt.running ? belt.runClip : belt.stopClip, frame / 30)
+            for (let i = 1; i < path.length; i++) {
+              const a = path[i - 1],
+                b = path[i],
+                len = dist(a, b),
+                n = Math.max(1, Math.ceil(len))
+              for (let j = 0; j < n && j < 1024; j++) {
+                const q = along([a, b], ((j + 0.5) * len) / n).pos,
+                  it = this.item(
+                    o.id + 'line' + chunkIndex + '-' + i + '-' + j,
+                    this.resolveModel(p, o.model),
+                    o.id,
+                    '#ffb64a',
+                    1,
+                    1,
+                    1,
+                    b.segment ?? a.segment ?? i - 1,
+                  )
+                it.node.position.set(q.x, o.y, q.z)
+                it.node.rotation.y = q.yaw * rad
+                it.node.scaling.set(o.size, o.size, len / n)
+                if (sim) this.animate(it, belt.running ? belt.runClip : belt.stopClip, frame / 30)
+              }
             }
           }
-          flushCorner()
           for (const [j, f] of (sim?.freight[belt.id] || []).entries()) {
-            const pos = along(path, f.at).pos,
+            const pos = alongChunks(chunks, f.at).pos,
               r = p.resources.find((a) => a.id === f.resource)
             pos.y = o.y + 0.6 * o.size
             if (r) cargo(o.id + 'freight' + j, r, pos, o.id)

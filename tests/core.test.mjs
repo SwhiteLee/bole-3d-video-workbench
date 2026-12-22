@@ -1,6 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { blank, entity, block, rule, sample, world, along, segments, beltPath, dist } from '../src/model.ts'
+import {
+  blank,
+  entity,
+  block,
+  rule,
+  sample,
+  world,
+  along,
+  alongChunks,
+  segments,
+  beltChunks,
+  beltPath,
+  dist,
+} from '../src/model.ts'
 import { Simulation, replay, bag } from '../src/simulation.ts'
 import { inside, overlaps, move, floor, cameraAt } from '../src/motion.ts'
 import { parseProject } from '../src/io.ts'
@@ -207,6 +220,21 @@ test('传送带拐角使用圆角路径，资源位置和朝向连续', () => {
   }
   const corner = along(path, 3.5 + Math.PI / 8).pos
   assert(corner.x > 3.45 && corner.z > 0.05)
+})
+test('传送带分段删除保留其余路径并让资源跳过断开的段', () => {
+  const chunks = beltChunks(
+    [
+      { x: 0, z: 0 },
+      { x: 4, z: 0 },
+      { x: 4, z: 4 },
+      { x: 8, z: 4 },
+    ],
+    [1],
+    0.5,
+  )
+  assert.equal(chunks.length, 2)
+  assert.equal(alongChunks(chunks, 0).length, along(chunks[0], 0).length + along(chunks[1], 0).length)
+  assert.equal(alongChunks(chunks, 5.5).pos.x, 5.5)
 })
 test('录制与重放在 450 帧后得到相同库存、位置和事件序列', () => {
   const p = sample(),

@@ -22,10 +22,6 @@ try {
   await shot('grid')
   await click('碰撞体预览')
   await click('显示网格')
-  await page.locator('.entry').filter({ hasText: '原木输送线' }).click()
-  await page.getByRole('button', { name: /铺设传送带/ }).click()
-  await page.keyboard.press('Delete')
-  assert.equal(await page.locator('.entry').filter({ hasText: '原木输送线' }).count(), 0)
   await click('NPC')
   const assetChooser = page.locator('.assetChooser')
   if (await assetChooser.isVisible().catch(() => false)) {

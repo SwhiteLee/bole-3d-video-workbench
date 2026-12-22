@@ -262,6 +262,7 @@ export function entity(kind: Kind, x = 0, z = 0, name = kinds[kind] as string, m
             { x: x + 3, z },
           ]
         : ([] as XY[]),
+    pathCuts: [] as number[],
     auto: true,
     note: '',
   }
@@ -506,12 +507,12 @@ export function segments(path: XY[]) {
   }
   return out
 }
-export type BeltPoint = XY & { corner?: boolean }
+export type BeltPoint = XY & { corner?: boolean; segment?: number }
 export const beltRadius = (size = 1) => Math.max(0.72 * size, 0.42)
-export function beltPath(path: XY[], radius = 0.42): BeltPoint[] {
+export function beltPath(path: XY[], radius = 0.42, segmentOffset = 0): BeltPoint[] {
   const raw = segments(path)
   if (raw.length < 2) return raw
-  const out: BeltPoint[] = [{ ...raw[0] }]
+  const out: BeltPoint[] = [{ ...raw[0], segment: segmentOffset }]
   for (let i = 1; i < raw.length - 1; i++) {
     const prev = raw[i - 1],
       point = raw[i],
@@ -522,7 +523,7 @@ export function beltPath(path: XY[], radius = 0.42): BeltPoint[] {
     const d2 = { x: (next.x - point.x) / Math.max(l2, 0.001), z: (next.z - point.z) / Math.max(l2, 0.001) }
     const turn = Math.abs(d1.x * d2.z - d1.z * d2.x) > 0.5
     if (!turn) {
-      out.push({ ...point })
+      out.push({ ...point, segment: segmentOffset + i - 1 })
       continue
     }
     const r = Math.min(radius, l1 / 2, l2 / 2)
@@ -534,16 +535,48 @@ export function beltPath(path: XY[], radius = 0.42): BeltPoint[] {
     const cross = d1.x * d2.z - d1.z * d2.x
     if (cross > 0) while (end < start) end += Math.PI * 2
     else while (end > start) end -= Math.PI * 2
-    out.push({ ...entry, corner: true })
+    out.push({ ...entry, corner: true, segment: segmentOffset + i - 1 })
     const count = 8
     for (let j = 1; j <= count; j++) {
       const t = j / count,
         angle = start + (end - start) * t
-      out.push({ x: center.x + Math.cos(angle) * r, z: center.z + Math.sin(angle) * r, corner: true })
+      out.push({
+        x: center.x + Math.cos(angle) * r,
+        z: center.z + Math.sin(angle) * r,
+        corner: true,
+        segment: segmentOffset + (j <= count / 2 ? i - 1 : i),
+      })
     }
   }
-  out.push({ ...raw.at(-1)! })
+  out.push({ ...raw.at(-1)!, segment: segmentOffset + raw.length - 2 })
   return out
+}
+export function beltChunks(path: XY[], cuts: number[] = [], radius = 0.42) {
+  const raw = segments(path)
+  if (raw.length < 2) return [] as BeltPoint[][]
+  const cut = new Set(cuts.filter((i) => Number.isInteger(i) && i >= 0 && i < raw.length - 1))
+  const chunks: BeltPoint[][] = []
+  let start = 0
+  for (let i = 0; i < raw.length - 1; i++) {
+    if (!cut.has(i)) continue
+    if (i + 1 - start >= 2) chunks.push(beltPath(raw.slice(start, i + 1), radius, start))
+    start = i + 1
+  }
+  if (raw.length - start >= 2) chunks.push(beltPath(raw.slice(start), radius, start))
+  return chunks
+}
+export function alongChunks(chunks: XY[][], at: number) {
+  let remaining = Math.max(0, at),
+    length = 0,
+    last = loc(chunks[0]?.[0]?.x, chunks[0]?.[0]?.z)
+  for (const chunk of chunks) {
+    const current = along(chunk, 0)
+    length += current.length
+    if (remaining <= current.length) return { length: chunks.reduce((sum, q) => sum + along(q, 0).length, 0), pos: along(chunk, remaining).pos }
+    remaining -= current.length
+    last = along(chunk, current.length).pos
+  }
+  return { length, pos: last }
 }
 export const dist = (a: XY, b: XY) => Math.hypot(a.x - b.x, a.z - b.z)
 export function along(path: XY[], at: number) {

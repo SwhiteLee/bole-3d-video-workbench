@@ -8,6 +8,7 @@ import {
   kinds,
   clamp,
   id,
+  segments,
   type Asset,
   type Project,
 } from './model.ts'
@@ -240,6 +241,9 @@ export function parseProject(raw: string): Project {
     check(o.id)
     const base = entity(o.kind)
     const merged = { ...base, ...o, collision: { ...base.collision, ...o.collision } }
+    merged.pathCuts = Array.isArray(merged.pathCuts)
+      ? [...new Set(merged.pathCuts.filter((i: unknown) => Number.isInteger(i) && (i as number) >= 0))]
+      : []
     merged.blocks = merged.blocks.map((b) => {
       check(b.id)
       if (!actions.includes(b.kind)) fail()
@@ -305,6 +309,8 @@ function validateProject(p: Project) {
       for (const k of ['w', 'd', 'h'] as const) number(s[k], '体积', 0.001)
     }
     for (const q of a.path) point(q)
+    for (const cut of a.pathCuts || [])
+      if (!Number.isInteger(cut) || cut < 0 || cut >= Math.max(0, segments(a.path).length - 1)) failField('传送带分段')
     for (const b of a.blocks) {
       point(b.point)
       text(b.point.key)

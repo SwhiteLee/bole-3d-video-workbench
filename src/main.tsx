@@ -48,6 +48,7 @@ import {
   type CameraData,
   type Asset,
   dist,
+  segments,
   resource,
   id,
   entity,
@@ -361,6 +362,10 @@ function App({ initial }: { initial: Project }) {
       return
     }
     const items = members(m).filter((a) => a.kind !== 'hero')
+    if (items.some((a) => a.kind === 'belt')) {
+      notify('传送带请按住 Ctrl 点击具体段删除')
+      return
+    }
     if (m?.group && !confirm('删除分组及其中的 ' + items.length + ' 个对象？')) return
     if (!items.length && !m?.group) {
       notify('需要保留主角')
@@ -382,6 +387,25 @@ function App({ initial }: { initial: Project }) {
       }
     })
     choose([p.objects[0].id])
+  }
+  function cutBelt(owner: string, segment: number) {
+    const belt = p.objects.find((a) => a.id === owner && a.kind === 'belt')
+    if (!belt) return
+    const total = Math.max(0, segments(belt.path).length - 1),
+      cuts = new Set((belt.pathCuts || []).filter((i) => i >= 0 && i < total))
+    if (segment < 0 || segment >= total || cuts.has(segment)) return
+    cuts.add(segment)
+    if (cuts.size >= total) {
+      edit(() => {
+        p.objects = p.objects.filter((a) => a !== belt)
+      })
+      choose([p.objects.find((a) => a.kind === 'hero')?.id || ''])
+      return
+    }
+    edit(() => {
+      belt.pathCuts = [...cuts].sort((a, b) => a - b)
+    })
+    choose([belt.id])
   }
   function duplicate(m?: Menu) {
     if (library && r) {
@@ -791,7 +815,16 @@ function App({ initial }: { initial: Project }) {
                   </>
                 )}
                 {!assetLibraryPage && button('复制 Ctrl+D', Copy, () => duplicate())}
-                {!assetLibraryPage && button('删除 Delete', Trash2, () => remove())}
+                {!assetLibraryPage &&
+                  button(
+                    selected.some((id) => p.objects.find((a) => a.id === id)?.kind === 'belt')
+                      ? 'Ctrl 点击删除传送带段'
+                      : '删除 Delete',
+                    Trash2,
+                    () => remove(),
+                    false,
+                    selected.some((id) => p.objects.find((a) => a.id === id)?.kind === 'belt'),
+                  )}
                 <span className="end" />
                 {button('聚焦 F', Focus, focus)}
                 {button('恢复默认视角', RotateCcw, () =>
@@ -827,6 +860,7 @@ function App({ initial }: { initial: Project }) {
                 tab={map ? '地图' : tab}
                 notify={notify}
                 context={context}
+                cutBelt={cutBelt}
               />
               {!library && !assetLibraryPage && (
                 <div className="dock">
@@ -950,6 +984,7 @@ type ViewProps = {
   tab: string
   notify: (m: string) => void
   context: (e: React.MouseEvent, id: string) => void
+  cutBelt: (owner: string, segment: number) => void
 }
 function Viewport({
   library,
@@ -962,6 +997,7 @@ function Viewport({
   tab,
   notify,
   context,
+  cutBelt,
 }: ViewProps) {
   const { p, o, tool, setTool, edit, brush, pose, setPose } = useEditor()
   const drag = useRef<{
@@ -1084,6 +1120,11 @@ function Viewport({
       hit = stage.current.pick(e.nativeEvent.offsetX, e.nativeEvent.offsetY),
       q = point(e)
     el.setPointerCapture(e.pointerId)
+    if (e.ctrlKey && hit?.owner && hit.segment !== undefined) {
+      cutBelt(hit.owner, hit.segment)
+      drag.current = null
+      return
+    }
     const pathTool = tool === '绘制路线' || tool === '铺设传送带'
     let mode =
       e.button === 2 || library

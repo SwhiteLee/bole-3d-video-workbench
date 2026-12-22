@@ -1,7 +1,7 @@
 import {
   along,
+  beltChunks,
   beltRadius,
-  beltPath,
   dist,
   world,
   type XY,
@@ -168,8 +168,8 @@ export class Simulation {
   }
   transport(o: Entity, b: Block) {
     if (!b.running) return
-    const path = beltPath(o.path, beltRadius(o.size)),
-      length = along(path, 0).length,
+    const chunks = beltChunks(o.path, o.pathCuts, beltRadius(o.size)),
+      length = chunks.reduce((sum, path) => sum + along(path, 0).length, 0),
       items = this.freight[b.id],
       src = this.bin(this.obj(b.from), b.resource, true),
       dst = this.bin(this.obj(b.to), b.resource)
